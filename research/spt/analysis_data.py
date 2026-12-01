@@ -29,7 +29,8 @@ from research.spt.sampling import blend, bracket
 from research.spt.storage import load_dataset, write_dataset
 
 # Version 3 stores the datasets compressed instead of as uncompressed NetCDF3.
-ANALYSIS_VERSION = 3
+# Version 4 adds the position profiles at every matched time.
+ANALYSIS_VERSION = 4
 # Tolerance for solver round-off in a value whose physical range is zero to one.
 ROUNDING = 1e-6
 
@@ -271,6 +272,7 @@ def prepare_analysis(
                 )
             native = native[required].copy(deep=True)
         means, stds, volumes, profiles, frames = [], [], [], [], []
+        matched_profiles = []
         selected_times = np.union1d(np.union1d(times, spatial), [source.start])
         initial = None
         with open_processed_cells(source.run, data_root) as cells:
@@ -289,6 +291,9 @@ def prepare_analysis(
                     means.append(mean)
                     stds.append(std)
                     volumes.append(np.sum(frame[VOLUME], dtype=float))
+                    matched_profiles.append(
+                        spatial_profile(frame, all_fields, options.bins)
+                    )
                 if time in spatial:
                     profiles.append(spatial_profile(frame, all_fields, options.bins))
                     frames.append(
@@ -313,6 +318,9 @@ def prepare_analysis(
             },
         )
         profile = xr.concat(profiles, dim=xr.IndexVariable("time", list(spatial)))
+        matched_profile = xr.concat(
+            matched_profiles, dim=xr.IndexVariable("time", list(times))
+        )
         profile_cells = xr.concat(frames, dim=xr.IndexVariable("time", list(spatial)))
         assert initial is not None
         metadata: dict[str, object] = {
@@ -332,6 +340,7 @@ def prepare_analysis(
                 ("native", native),
                 ("aligned", aligned),
                 ("profiles", profile),
+                ("matched-profiles", matched_profile),
                 ("cells", profile_cells),
                 ("initial", initial),
             ):
@@ -349,7 +358,14 @@ def prepare_analysis(
 
 def load_analysis(source: PlotSource, output_root: Path, name: str) -> xr.Dataset:
     """Load a serialized run result while protecting its current generation."""
-    if name not in {"native", "aligned", "profiles", "cells", "initial"}:
+    if name not in {
+        "native",
+        "aligned",
+        "profiles",
+        "matched-profiles",
+        "cells",
+        "initial",
+    }:
         raise ValueError(f"Unknown analysis dataset: {name}")
     directory = source.directory(output_root, "analysis-data")
     if not (directory / "manifest.json").is_file():

@@ -18,13 +18,13 @@ from research.spt.analysis_cyp2e1 import (
     render_cyp2e1_cells,
     render_cyp2e1_figures,
 )
-from research.spt.analysis_data import AnalysisOptions
+from research.spt.analysis_data import AnalysisOptions, load_analysis
 from research.spt.analysis_plots import PlotOptions
 from research.spt.catalog import RunSource
 from research.spt.conditions import SimulationCondition, boundary_flows
 from research.spt.data_processing import process_studies
 from research.spt.geometry import process_geometries
-from research.spt.plot_data import PlotSource
+from research.spt.plot_data import PlotSource, plot_sources
 from research.spt.plot_render import RenderOptions
 from research.spt.plot_style import simulation_color
 from research.tests.test_spt_analysis import _input
@@ -33,6 +33,8 @@ FINAL_TIME = 86400.0
 # The value this stage published with before it owed the CYP2E1 files. A tree
 # written by that version must be rebuilt, not reused.
 PREVIOUS_ANALYSIS_PLOT_VERSION = 8
+# The per-run analysis version before matched-time profiles were stored.
+PREVIOUS_ANALYSIS_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -618,3 +620,68 @@ def test_cell_legend_swatches_are_opaque(
     monkeypatch.setattr(analysis_cyp2e1, "save_figure", record)
     render_cyp2e1_cells(frame, tmp_path, RenderOptions(formats=("png",), dpi=45))
     assert alphas and all(alpha == 1.0 for alpha in alphas)
+
+
+def test_matched_profiles_cover_every_matched_time(tmp_path: Path) -> None:
+    """Bin every matched time, not only the three spatial snapshots."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049",))
+    process_analysis(
+        root,
+        output,
+        output,
+        study="simulations",
+        run_ids=("sim049",),
+        options=AnalysisOptions(time_points=5, bins=4),
+        plots=PlotOptions(formats=("png",), dpi=45),
+        workers=1,
+    )
+    source = plot_sources(
+        root, output, study="simulations", geometry="lobulus", run_ids=("sim049",)
+    )[0]
+    with (
+        load_analysis(source, output, "aligned") as aligned,
+        load_analysis(source, output, "profiles") as profiles,
+        load_analysis(source, output, "matched-profiles") as matched,
+    ):
+        assert len(matched.time) == 5
+        np.testing.assert_array_equal(matched.time, aligned.time)
+        assert len(profiles.time) == 3
+        for time in profiles.time.values:
+            xr.testing.assert_allclose(matched.sel(time=time), profiles.sel(time=time))
+
+
+def test_cache_without_matched_profiles_is_rebuilt(tmp_path: Path) -> None:
+    """Rebuild a per-run cache written before matched profiles existed."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049",))
+
+    def analyse() -> None:
+        process_analysis(
+            root,
+            output,
+            output,
+            study="simulations",
+            run_ids=("sim049",),
+            options=AnalysisOptions(time_points=3, bins=4),
+            plots=PlotOptions(formats=("png",), dpi=45),
+            workers=1,
+        )
+
+    analyse()
+    source = plot_sources(
+        root, output, study="simulations", geometry="lobulus", run_ids=("sim049",)
+    )[0]
+    directory = source.directory(output, "analysis-data")
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    # Reproduce the tree that version wrote: no file and no manifest entry.
+    (directory / manifest["generation"] / "matched-profiles.nc").unlink()
+    manifest["outputs"] = [
+        item
+        for item in manifest["outputs"]
+        if not item["path"].endswith("matched-profiles.nc")
+    ]
+    manifest["configuration"]["version"] = PREVIOUS_ANALYSIS_VERSION
+    manifest_path.write_text(json.dumps(manifest))
+    analyse()
+    with load_analysis(source, output, "matched-profiles") as matched:
+        assert len(matched.time) == 3
