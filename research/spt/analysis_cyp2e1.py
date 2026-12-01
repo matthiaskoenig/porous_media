@@ -42,8 +42,13 @@ def _cyp2e1_sources(sources: list[PlotSource]) -> list[PlotSource]:
 
 
 def _field_frame(profiles: xr.Dataset, field: str, prefix: str) -> pd.DataFrame:
-    """Flatten one field of a single-time profile selection into tidy rows."""
-    frame = profiles.sel(field=field).to_dataframe().reset_index()
+    """Flatten one field of a profile selection into tidy rows, ordered by time."""
+    frame = (
+        profiles.sel(field=field)
+        .to_dataframe()
+        .reset_index()
+        .sort_values(["run", "time", "position"], kind="stable", ignore_index=True)
+    )
     return frame.rename(
         columns={
             name: f"{prefix}_{name}"
@@ -62,6 +67,24 @@ def cyp2e1_frames(
     not change, but the mesh deforms, so cells cross position bins and the binned
     protein profile of the first time is not the one of the last.
     """
+    return _frames(profiles.isel(time=[-1]), sources)
+
+
+def cyp2e1_timecourse_frames(
+    profiles: xr.Dataset, sources: list[PlotSource]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the same two frames at every time of the given profiles.
+
+    Fed with the matched-time profiles, the rows at the final time are the rows of
+    `cyp2e1_frames`, because both come from this one builder.
+    """
+    return _frames(profiles, sources)
+
+
+def _frames(
+    profiles: xr.Dataset, sources: list[PlotSource]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Flatten necrosis and protein of the CYP2E1 runs at every time in `profiles`."""
     selected = _cyp2e1_sources(sources)
     stored = {str(field) for field in profiles.field.values}
     if not selected or not {NECROSIS_FIELD, PROTEIN_FIELD} <= stored:
@@ -71,10 +94,9 @@ def cyp2e1_frames(
         for source in selected
         if source.run.condition is not None
     }
-    time = float(profiles.time.values[-1])
-    at_time = profiles.sel(run=list(conditions), time=time)
-    necrosis = _field_frame(at_time, NECROSIS_FIELD, "necrosis")
-    protein = _field_frame(at_time, PROTEIN_FIELD, "protein")
+    chosen = profiles.sel(run=list(conditions))
+    necrosis = _field_frame(chosen, NECROSIS_FIELD, "necrosis")
+    protein = _field_frame(chosen, PROTEIN_FIELD, "protein")
     necrosis["pattern"] = necrosis.run.map(
         {run: condition.pattern_key for run, condition in conditions.items()}
     )
@@ -86,8 +108,8 @@ def cyp2e1_frames(
         {run: condition.boundary_flow for run, condition in conditions.items()}
     )
     paired = necrosis.merge(
-        protein[["run", "position", "protein_mean", "protein_std"]],
-        on=["run", "position"],
+        protein[["run", "time", "position", "protein_mean", "protein_std"]],
+        on=["run", "time", "position"],
         validate="one_to_one",
     )
     return (

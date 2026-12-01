@@ -15,6 +15,7 @@ from research.spt.analysis import process_analysis
 from research.spt.analysis_cyp2e1 import (
     cyp2e1_cell_frame,
     cyp2e1_frames,
+    cyp2e1_timecourse_frames,
     render_cyp2e1_cells,
     render_cyp2e1_figures,
 )
@@ -89,9 +90,9 @@ def _profiles(
     bins: int,
     *,
     empty_bin: int | None = None,
+    times: tuple[float, ...] = (0.0, FINAL_TIME),
 ) -> tuple[xr.Dataset, list[PlotSource]]:
     """Build a profile dataset and its sources without touching any solver output."""
-    times = (0.0, FINAL_TIME)
     edges = np.linspace(0.0, 1.0, bins + 1)
     centers = (edges[:-1] + edges[1:]) / 2
     runs, sources = [], []
@@ -685,3 +686,32 @@ def test_cache_without_matched_profiles_is_rebuilt(tmp_path: Path) -> None:
     analyse()
     with load_analysis(source, output, "matched-profiles") as matched:
         assert len(matched.time) == 3
+
+
+MATCHED_TIMES = (0.0, FINAL_TIME / 2, FINAL_TIME)
+
+
+def test_timecourse_frames_hold_every_time() -> None:
+    """Keep one row per run, matched time and position bin."""
+    profiles, sources = _profiles(
+        patterns=[6, 6], doses=[0, 1], bins=4, times=MATCHED_TIMES
+    )
+    necrosis, paired = cyp2e1_timecourse_frames(profiles, sources)
+    assert len(necrosis) == len(paired) == 2 * 3 * 4
+    assert sorted(necrosis.time.unique()) == list(MATCHED_TIMES)
+    assert list(necrosis.columns) == list(cyp2e1_frames(profiles, sources)[0].columns)
+    assert list(paired.columns) == list(cyp2e1_frames(profiles, sources)[1].columns)
+
+
+def test_timecourse_final_rows_match_the_final_frames() -> None:
+    """Agree with the 24 h tables at 24 h, row for row."""
+    profiles, sources = _profiles(
+        patterns=[6, 6], doses=[0, 1], bins=4, times=MATCHED_TIMES
+    )
+    final = cyp2e1_frames(profiles, sources)
+    course = cyp2e1_timecourse_frames(profiles, sources)
+    for whole, last in zip(course, final, strict=True):
+        pd.testing.assert_frame_equal(
+            whole[whole.time == FINAL_TIME].reset_index(drop=True),
+            last.reset_index(drop=True),
+        )
