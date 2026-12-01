@@ -202,6 +202,14 @@ def process_analysis(
                 ("cyp2e1_position", "cyp2e1-necrosis-position.tsv"),
                 ("cyp2e1_protein", "cyp2e1-necrosis-protein.tsv"),
                 ("cyp2e1_cells", "cyp2e1-necrosis-cells.tsv"),
+                (
+                    "cyp2e1_position_timecourse",
+                    "cyp2e1-necrosis-position-timecourse.tsv",
+                ),
+                (
+                    "cyp2e1_protein_timecourse",
+                    "cyp2e1-necrosis-protein-timecourse.tsv",
+                ),
             ):
                 if (generation / name).is_file():
                     row[column] = str(generation / name)

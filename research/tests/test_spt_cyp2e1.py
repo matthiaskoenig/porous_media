@@ -830,3 +830,45 @@ def test_empty_timecourse_frames_draw_nothing(tmp_path: Path) -> None:
         )
         == []
     )
+
+
+def test_analysis_publishes_the_timecourse_exports(tmp_path: Path) -> None:
+    """Publish the matched-time tables and figures, agreeing with the final ones."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049", "sim050"))
+    process_analysis(
+        root,
+        output,
+        output,
+        study="simulations",
+        run_ids=("sim049", "sim050"),
+        # Five matched times against the three default spatial snapshots.
+        options=AnalysisOptions(time_points=5, bins=4),
+        plots=PlotOptions(formats=("svg", "png"), dpi=45),
+        workers=1,
+    )
+    directory = output / "analysis/simulations_lobulus"
+    generation = (
+        directory / json.loads((directory / "manifest.json").read_text())["generation"]
+    )
+    for name, final_name in (
+        ("cyp2e1-necrosis-position-timecourse", "cyp2e1-necrosis-position"),
+        ("cyp2e1-necrosis-protein-timecourse", "cyp2e1-necrosis-protein"),
+    ):
+        course = pd.read_csv(generation / f"{name}.tsv", sep="\t")
+        final = pd.read_csv(generation / f"{final_name}.tsv", sep="\t")
+        assert len(course) == 2 * 5 * 4
+        assert course.time.nunique() == 5
+        assert list(course.columns) == list(final.columns)
+        pd.testing.assert_frame_equal(
+            course[course.time == course.time.max()].reset_index(drop=True), final
+        )
+    for name in TIMECOURSE_FIGURES:
+        assert (generation / f"{name}.svg").is_file()
+        assert (generation / f"{name}.png").is_file()
+    catalogue = pd.read_csv(output / "logs/analysis-simulations.tsv", sep="\t")
+    assert catalogue.cyp2e1_position_timecourse.iloc[0].endswith(
+        "cyp2e1-necrosis-position-timecourse.tsv"
+    )
+    assert catalogue.cyp2e1_protein_timecourse.iloc[0].endswith(
+        "cyp2e1-necrosis-protein-timecourse.tsv"
+    )
