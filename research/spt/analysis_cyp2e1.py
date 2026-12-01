@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import matplotlib as mpl
+import numpy as np
 import pandas as pd
 import xarray as xr
+from matplotlib.axes import Axes
+from matplotlib.colors import ListedColormap, Normalize
+from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator
 
-from research.spt.conditions import pattern_name
-from research.spt.fields import LABELS, POSITION, display_factor
+from research.spt.conditions import pattern_idx2name, pattern_name
+from research.spt.fields import LABELS, POSITION, SPT_LAYERS, display_factor
 from research.spt.plot_data import PlotSource
 from research.spt.plot_render import RenderOptions, figure, save_figure
-from research.spt.plot_style import simulation_color
+from research.spt.plot_style import PATTERN_COLORMAPS, simulation_color
 
 CYP2E1_PATTERN = "cyp2e1"
+CYP2E1_PATTERN_KEY = next(
+    key for key, name in pattern_idx2name.items() if name == CYP2E1_PATTERN
+)
 NECROSIS_FIELD = "rr_necrosis"
 PROTEIN_FIELD = "rr_protein"
 POSITION_LABEL = "Lobular position (0 periportal, 1 perivenous)"
@@ -296,3 +305,131 @@ def render_cyp2e1_cells(
         finally:
             art.clear()
     return [directory / f"cyp2e1-necrosis-cells.{suffix}" for suffix in options.formats]
+
+
+TIME_LABEL = "Time [h]"
+# The palette's light end is near white, so lines start a quarter of the way in
+# to stay visible against the axes.
+PROTEIN_COLORMAP = ListedColormap(
+    mpl.colormaps[PATTERN_COLORMAPS[CYP2E1_PATTERN_KEY]](np.linspace(0.25, 1.0, 256))
+)
+NECROSIS_COLORMAP = next(
+    layer.colormap for layer in SPT_LAYERS if layer.sid == NECROSIS_FIELD
+)
+
+
+def _flux_figure(count: int) -> Figure:
+    """Size a figure for one panel per substrate flux, at most four per row."""
+    return figure((3.0 * min(4, count) + 1.2, 2.6 * math.ceil(count / 4)))
+
+
+def _flux_panels(art: Figure, count: int, y_label: str) -> list[Axes]:
+    """Lay out one panel per substrate flux, labelling the outer edges only.
+
+    A panel above a removed spare is the lowest of its column, so it carries the
+    time axis label too.
+    """
+    columns = min(4, count)
+    rows = math.ceil(count / columns)
+    grid = art.subplots(rows, columns, sharex=True, sharey=True, squeeze=False)
+    panels = list(grid.flat)
+    for spare in panels[count:]:
+        spare.remove()
+    # Hours divide into quarters of a day, so ticks fall on 0, 6, 12, 18 and 24 h.
+    panels[0].xaxis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 3, 6, 10]))
+    for index, axis in enumerate(panels[:count]):
+        if index + columns >= count:
+            axis.set_xlabel(TIME_LABEL)
+            axis.xaxis.set_tick_params(labelbottom=True)
+        if index % columns == 0:
+            axis.set_ylabel(y_label)
+    return panels[:count]
+
+
+def render_cyp2e1_timecourses(
+    necrosis: pd.DataFrame,
+    paired: pd.DataFrame,
+    directory: Path,
+    options: RenderOptions,
+) -> list[Path]:
+    """Draw necrosis over time and position, one panel per substrate flux.
+
+    The heatmap shows the whole position by time field; the line figure follows each
+    position bin over time, colored by the CYP2E1 protein level of that bin.
+    """
+    if necrosis.empty or paired.empty:
+        return []
+    scale = display_factor(NECROSIS_FIELD)
+    doses = sorted(necrosis["dose"].astype(int).unique().tolist())
+    protein_scale = display_factor(PROTEIN_FIELD)
+    protein_norm = Normalize(
+        float(paired["protein_mean"].min()) * protein_scale,
+        float(paired["protein_mean"].max()) * protein_scale,
+    )
+    written: list[Path] = []
+    with mpl.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
+        name = "cyp2e1-necrosis-position-timecourse"
+        art = _flux_figure(len(doses))
+        try:
+            panels = _flux_panels(art, len(doses), "Lobular position")
+            mesh = None
+            for axis, dose in zip(panels, doses, strict=True):
+                grid = necrosis[necrosis["dose"] == dose].pivot(
+                    index="position", columns="time", values="necrosis_mean"
+                )
+                mesh = axis.pcolormesh(
+                    grid.columns.to_numpy(dtype=float) / 3600,
+                    grid.index.to_numpy(dtype=float),
+                    np.ma.masked_invalid(grid.to_numpy(dtype=float) * scale),
+                    shading="nearest",
+                    cmap=NECROSIS_COLORMAP,
+                    vmin=0.0,
+                    vmax=scale,
+                )
+                axis.set_title(f"D{dose}")
+            assert mesh is not None
+            art.colorbar(mesh, ax=panels, label=LABELS[NECROSIS_FIELD])
+            art.suptitle(
+                "CYP2E1 necrosis over time and position (0 periportal, 1 perivenous)"
+            )
+            save_figure(art, directory / f"{name}.svg", options)
+        finally:
+            art.clear()
+        written.extend(directory / f"{name}.{suffix}" for suffix in options.formats)
+
+        name = "cyp2e1-necrosis-timecourse"
+        art = _flux_figure(len(doses))
+        try:
+            panels = _flux_panels(art, len(doses), LABELS[NECROSIS_FIELD])
+            for axis, dose in zip(panels, doses, strict=True):
+                block = paired[paired["dose"] == dose]
+                for _, ordered in block.sort_values("time").groupby(
+                    "position", sort=True
+                ):
+                    if ordered["necrosis_mean"].isna().all():
+                        continue
+                    # A bin's protein drifts a little as cells cross bins; its mean
+                    # over the run names the bin's CYP2E1 level.
+                    level = float(ordered["protein_mean"].mean()) * protein_scale
+                    axis.plot(
+                        ordered["time"] / 3600,
+                        ordered["necrosis_mean"] * scale,
+                        color=PROTEIN_COLORMAP(protein_norm(level)),
+                        linewidth=1.0,
+                    )
+                axis.set_title(f"D{dose}")
+                axis.set_ylim(-0.02 * scale, 1.02 * scale)
+            panels[0].set_xlim(
+                float(paired["time"].min()) / 3600, float(paired["time"].max()) / 3600
+            )
+            art.colorbar(
+                mpl.cm.ScalarMappable(norm=protein_norm, cmap=PROTEIN_COLORMAP),
+                ax=panels,
+                label=f"CYP2E1 {LABELS[PROTEIN_FIELD]}",
+            )
+            art.suptitle("CYP2E1 necrosis over time, one line per position bin")
+            save_figure(art, directory / f"{name}.svg", options)
+        finally:
+            art.clear()
+        written.extend(directory / f"{name}.{suffix}" for suffix in options.formats)
+    return written

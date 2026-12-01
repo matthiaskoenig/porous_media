@@ -18,12 +18,14 @@ from research.spt.analysis_cyp2e1 import (
     cyp2e1_timecourse_frames,
     render_cyp2e1_cells,
     render_cyp2e1_figures,
+    render_cyp2e1_timecourses,
 )
 from research.spt.analysis_data import AnalysisOptions, load_analysis
 from research.spt.analysis_plots import PlotOptions
 from research.spt.catalog import RunSource
 from research.spt.conditions import SimulationCondition, boundary_flows
 from research.spt.data_processing import process_studies
+from research.spt.fields import display_factor
 from research.spt.geometry import process_geometries
 from research.spt.plot_data import PlotSource, plot_sources
 from research.spt.plot_render import RenderOptions
@@ -715,3 +717,116 @@ def test_timecourse_final_rows_match_the_final_frames() -> None:
             whole[whole.time == FINAL_TIME].reset_index(drop=True),
             last.reset_index(drop=True),
         )
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """Hold the panels of one saved time course figure."""
+
+    name: str
+    titles: list[str]
+    lines: list[np.ndarray]
+    meshes: list[np.ndarray]
+    colorbars: int
+
+
+def _timecourse_figures(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, *, empty_bin: int | None = None
+) -> tuple[list[Path], dict[str, Drawn]]:
+    """Render the time course figures and snapshot each before it is cleared."""
+    profiles, sources = _profiles(
+        patterns=[6, 6], doses=[0, 1], bins=4, times=MATCHED_TIMES, empty_bin=empty_bin
+    )
+    necrosis, paired = cyp2e1_timecourse_frames(profiles, sources)
+    drawn: dict[str, Drawn] = {}
+    original = analysis_cyp2e1.save_figure
+
+    def record(art: Figure, destination: Path, options: RenderOptions) -> None:
+        art.canvas.draw()
+        panels = [axis for axis in art.axes if axis.get_label() != "<colorbar>"]
+        drawn[destination.stem] = Drawn(
+            destination.stem,
+            [axis.get_title() for axis in panels],
+            [np.asarray(line.get_ydata()) for axis in panels for line in axis.lines],
+            [
+                np.asarray(mesh.get_array())
+                for axis in panels
+                for mesh in axis.collections
+            ],
+            len(art.axes) - len(panels),
+        )
+        original(art, destination, options)
+
+    monkeypatch.setattr(analysis_cyp2e1, "save_figure", record)
+    written = render_cyp2e1_timecourses(
+        necrosis, paired, directory, RenderOptions(formats=("svg", "png"), dpi=45)
+    )
+    return written, drawn
+
+
+TIMECOURSE_FIGURES = (
+    "cyp2e1-necrosis-position-timecourse",
+    "cyp2e1-necrosis-timecourse",
+)
+
+
+def test_timecourse_figures_are_written_in_every_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write both time course figures in every requested format."""
+    written, _ = _timecourse_figures(tmp_path, monkeypatch)
+    expected = [
+        tmp_path / f"{name}.{suffix}"
+        for name in TIMECOURSE_FIGURES
+        for suffix in ("svg", "png")
+    ]
+    assert sorted(written) == sorted(expected)
+    assert all(path.is_file() for path in expected)
+
+
+def test_timecourse_figures_have_one_panel_per_flux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Draw one panel per substrate flux and one colorbar per figure."""
+    _, drawn = _timecourse_figures(tmp_path, monkeypatch)
+    assert set(drawn) == set(TIMECOURSE_FIGURES)
+    for item in drawn.values():
+        assert item.titles == ["D1", "D2"]
+        assert item.colorbars == 1
+    # Two fluxes with four position bins each: one line per bin.
+    assert len(drawn["cyp2e1-necrosis-timecourse"].lines) == 2 * 4
+    assert len(drawn["cyp2e1-necrosis-position-timecourse"].meshes) == 2
+
+
+def test_timecourse_necrosis_is_drawn_as_a_percentage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scale necrosis to percent in both figures, as the 24 h figures do."""
+    _, drawn = _timecourse_figures(tmp_path, monkeypatch)
+    scale = display_factor("rr_necrosis")
+    lines = drawn["cyp2e1-necrosis-timecourse"].lines
+    assert max(float(np.nanmax(line)) for line in lines) == pytest.approx(0.9 * scale)
+    meshes = drawn["cyp2e1-necrosis-position-timecourse"].meshes
+    assert max(float(np.nanmax(mesh)) for mesh in meshes) == pytest.approx(0.9 * scale)
+
+
+def test_timecourse_figures_survive_empty_bins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leave an empty bin blank rather than failing the whole export."""
+    written, drawn = _timecourse_figures(tmp_path, monkeypatch, empty_bin=1)
+    assert len(written) == 4
+    assert len(drawn["cyp2e1-necrosis-timecourse"].lines) == 2 * 3
+
+
+def test_empty_timecourse_frames_draw_nothing(tmp_path: Path) -> None:
+    """Return no paths for a selection without CYP2E1 runs."""
+    assert (
+        render_cyp2e1_timecourses(
+            pd.DataFrame(),
+            pd.DataFrame(),
+            tmp_path,
+            RenderOptions(formats=("png",), dpi=45),
+        )
+        == []
+    )
