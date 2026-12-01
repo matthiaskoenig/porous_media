@@ -58,4 +58,5 @@ same position- and protein-resolved necrosis at the time points before 24 h.
   rather than a second implementation, so the 24 h rows match by construction;
   a test asserts it.
 - Position bins in the line figure are colored with the `YlOrBr` colormap over
-  the bin's protein mean at that time.
+  the bin's protein mean averaged over the run; a line takes one color, and a
+  bin's protein drifts only as deformation moves cells between bins.

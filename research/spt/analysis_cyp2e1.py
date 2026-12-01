@@ -84,8 +84,9 @@ def cyp2e1_timecourse_frames(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return the same two frames at every time of the given profiles.
 
-    Fed with the matched-time profiles, the rows at the final time are the rows of
-    `cyp2e1_frames`, because both come from this one builder.
+    Fed with the matched-time profiles, the rows at the time `cyp2e1_frames` reads
+    are its rows, because both come from this one builder. With the default spatial
+    times both end at 86,400 s; a custom spatial end moves only the 24 h tables.
     """
     return _frames(profiles, sources)
 
@@ -387,6 +388,10 @@ def render_cyp2e1_timecourses(
                     vmax=scale,
                 )
                 axis.set_title(f"D{dose}")
+                # Zero necrosis is drawn white, so an empty bin, which is masked,
+                # shows this hatched background instead of passing as alive.
+                axis.patch.set_hatch("///")
+                axis.patch.set_edgecolor("0.7")
             assert mesh is not None
             art.colorbar(mesh, ax=panels, label=LABELS[NECROSIS_FIELD])
             art.suptitle(

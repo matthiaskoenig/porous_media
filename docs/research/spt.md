@@ -747,11 +747,14 @@ the two 24 h tables, with the same columns, at every matched time of
 | `cyp2e1-necrosis-position-timecourse.tsv` | one per run, matched time and position bin |
 | `cyp2e1-necrosis-protein-timecourse.tsv` | one per run, matched time and position bin |
 
-With eight fluxes and twenty bins each holds 8,160 rows. Their rows at 86,400 s are
-the rows of `cyp2e1-necrosis-position.tsv` and `cyp2e1-necrosis-protein.tsv`, because
-one builder writes both. `cyp2e1-necrosis-position-timecourse.png` shows one heatmap
+With eight fluxes and twenty bins each holds 8,160 rows. One builder writes these and
+the 24 h tables, so the rows at the time of `cyp2e1-necrosis-position.tsv` and
+`cyp2e1-necrosis-protein.tsv` are identical. With the default spatial times that time
+is 86,400 s, the end of both; `--spatial-times` moves only the 24 h tables, and the
+time courses keep the matched grid. `cyp2e1-necrosis-position-timecourse.png` shows one heatmap
 per substrate flux, with time on the horizontal axis, lobular position on the
-vertical axis and necrosis as gray level. `cyp2e1-necrosis-timecourse.png` shows
+vertical axis and necrosis as gray level. Zero necrosis is white, so an empty bin is
+left hatched rather than drawn as alive tissue. `cyp2e1-necrosis-timecourse.png` shows
 necrosis over time, one panel per flux and one line per position bin, colored by
 that bin's CYP2E1 protein level averaged over the run. Protein per cell is constant,
 but deformation moves cells between bins, so a bin's level drifts slightly. No

@@ -728,6 +728,7 @@ class Drawn:
     lines: list[np.ndarray]
     meshes: list[np.ndarray]
     colorbars: int
+    hatches: list[str | None]
 
 
 def _timecourse_figures(
@@ -749,11 +750,12 @@ def _timecourse_figures(
             [axis.get_title() for axis in panels],
             [np.asarray(line.get_ydata()) for axis in panels for line in axis.lines],
             [
-                np.asarray(mesh.get_array())
+                np.ma.asarray(mesh.get_array())
                 for axis in panels
                 for mesh in axis.collections
             ],
             len(art.axes) - len(panels),
+            [axis.patch.get_hatch() for axis in panels],
         )
         original(art, destination, options)
 
@@ -871,4 +873,44 @@ def test_analysis_publishes_the_timecourse_exports(tmp_path: Path) -> None:
     )
     assert catalogue.cyp2e1_protein_timecourse.iloc[0].endswith(
         "cyp2e1-necrosis-protein-timecourse.tsv"
+    )
+
+
+def test_timecourse_heatmap_tells_empty_bins_from_zero_necrosis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hatch the heatmap background, since 0 % necrosis is drawn white too."""
+    _, drawn = _timecourse_figures(tmp_path, monkeypatch, empty_bin=1)
+    heatmap = drawn["cyp2e1-necrosis-position-timecourse"]
+    assert heatmap.hatches == ["///", "///"]
+    assert all(np.ma.is_masked(mesh) for mesh in heatmap.meshes)
+
+
+def test_timecourse_follows_the_matched_grid_past_a_custom_spatial_end(
+    tmp_path: Path,
+) -> None:
+    """Keep the matched grid when the 24 h tables end at an earlier spatial time."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049",))
+    process_analysis(
+        root,
+        output,
+        output,
+        study="simulations",
+        run_ids=("sim049",),
+        options=AnalysisOptions(time_points=5, bins=4, spatial_times=(0.0, 2.0)),
+        plots=PlotOptions(formats=("png",), dpi=45),
+        workers=1,
+    )
+    directory = output / "analysis/simulations_lobulus"
+    generation = (
+        directory / json.loads((directory / "manifest.json").read_text())["generation"]
+    )
+    course = pd.read_csv(
+        generation / "cyp2e1-necrosis-position-timecourse.tsv", sep="\t"
+    )
+    final = pd.read_csv(generation / "cyp2e1-necrosis-position.tsv", sep="\t")
+    assert sorted(course.time.unique()) == [0, 1, 2, 3, 4]
+    assert set(final.time) == {2}
+    pd.testing.assert_frame_equal(
+        course[course.time == 2].reset_index(drop=True), final
     )
