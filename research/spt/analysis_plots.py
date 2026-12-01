@@ -19,8 +19,10 @@ from matplotlib.ticker import FixedLocator, SymmetricalLogLocator
 from research.spt.analysis_cyp2e1 import (
     cyp2e1_cell_frame,
     cyp2e1_frames,
+    cyp2e1_timecourse_frames,
     render_cyp2e1_cells,
     render_cyp2e1_figures,
+    render_cyp2e1_timecourses,
 )
 from research.spt.analysis_data import load_analysis, weighted_statistics
 from research.spt.artifacts import (
@@ -51,7 +53,7 @@ from research.spt.plot_style import (
 )
 from research.spt.storage import write_dataset
 
-ANALYSIS_PLOT_VERSION = 13
+ANALYSIS_PLOT_VERSION = 14
 # These are the unit conversions declared in the manuscript's diagnostic script.
 DIAGNOSTIC_FACTORS = {VOLUME: 1e12, "rr_Vext": 1e9, "rr_Vli": 1e9}
 
@@ -632,6 +634,13 @@ def render_analysis(
         profiles = [
             load_analysis(source, output_root, "profiles") for source in sources
         ]
+        matched_profiles = xr.concat(
+            [
+                load_analysis(source, output_root, "matched-profiles")
+                for source in sources
+            ],
+            dim=xr.IndexVariable("run", [source.run.run_id for source in sources]),
+        )
         cells = [load_analysis(source, output_root, "cells") for source in sources]
         initial = [
             _initial_cells(
@@ -745,6 +754,26 @@ def render_analysis(
                 render_cyp2e1_figures(
                     cyp2e1_necrosis,
                     cyp2e1_protein,
+                    staging,
+                    RenderOptions(formats=options.formats, dpi=options.dpi),
+                )
+            course_necrosis, course_protein = cyp2e1_timecourse_frames(
+                matched_profiles, sources
+            )
+            if not course_necrosis.empty and not course_protein.empty:
+                course_necrosis.to_csv(
+                    staging / "cyp2e1-necrosis-position-timecourse.tsv",
+                    sep="\t",
+                    index=False,
+                )
+                course_protein.to_csv(
+                    staging / "cyp2e1-necrosis-protein-timecourse.tsv",
+                    sep="\t",
+                    index=False,
+                )
+                render_cyp2e1_timecourses(
+                    course_necrosis,
+                    course_protein,
                     staging,
                     RenderOptions(formats=options.formats, dpi=options.dpi),
                 )

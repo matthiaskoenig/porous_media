@@ -15,16 +15,19 @@ from research.spt.analysis import process_analysis
 from research.spt.analysis_cyp2e1 import (
     cyp2e1_cell_frame,
     cyp2e1_frames,
+    cyp2e1_timecourse_frames,
     render_cyp2e1_cells,
     render_cyp2e1_figures,
+    render_cyp2e1_timecourses,
 )
-from research.spt.analysis_data import AnalysisOptions
+from research.spt.analysis_data import AnalysisOptions, load_analysis
 from research.spt.analysis_plots import PlotOptions
 from research.spt.catalog import RunSource
 from research.spt.conditions import SimulationCondition, boundary_flows
 from research.spt.data_processing import process_studies
+from research.spt.fields import display_factor
 from research.spt.geometry import process_geometries
-from research.spt.plot_data import PlotSource
+from research.spt.plot_data import PlotSource, plot_sources
 from research.spt.plot_render import RenderOptions
 from research.spt.plot_style import simulation_color
 from research.tests.test_spt_analysis import _input
@@ -33,6 +36,8 @@ FINAL_TIME = 86400.0
 # The value this stage published with before it owed the CYP2E1 files. A tree
 # written by that version must be rebuilt, not reused.
 PREVIOUS_ANALYSIS_PLOT_VERSION = 8
+# The per-run analysis version before matched-time profiles were stored.
+PREVIOUS_ANALYSIS_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -87,9 +92,9 @@ def _profiles(
     bins: int,
     *,
     empty_bin: int | None = None,
+    times: tuple[float, ...] = (0.0, FINAL_TIME),
 ) -> tuple[xr.Dataset, list[PlotSource]]:
     """Build a profile dataset and its sources without touching any solver output."""
-    times = (0.0, FINAL_TIME)
     edges = np.linspace(0.0, 1.0, bins + 1)
     centers = (edges[:-1] + edges[1:]) / 2
     runs, sources = [], []
@@ -618,3 +623,294 @@ def test_cell_legend_swatches_are_opaque(
     monkeypatch.setattr(analysis_cyp2e1, "save_figure", record)
     render_cyp2e1_cells(frame, tmp_path, RenderOptions(formats=("png",), dpi=45))
     assert alphas and all(alpha == 1.0 for alpha in alphas)
+
+
+def test_matched_profiles_cover_every_matched_time(tmp_path: Path) -> None:
+    """Bin every matched time, not only the three spatial snapshots."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049",))
+    process_analysis(
+        root,
+        output,
+        output,
+        study="simulations",
+        run_ids=("sim049",),
+        options=AnalysisOptions(time_points=5, bins=4),
+        plots=PlotOptions(formats=("png",), dpi=45),
+        workers=1,
+    )
+    source = plot_sources(
+        root, output, study="simulations", geometry="lobulus", run_ids=("sim049",)
+    )[0]
+    with (
+        load_analysis(source, output, "aligned") as aligned,
+        load_analysis(source, output, "profiles") as profiles,
+        load_analysis(source, output, "matched-profiles") as matched,
+    ):
+        assert len(matched.time) == 5
+        np.testing.assert_array_equal(matched.time, aligned.time)
+        assert len(profiles.time) == 3
+        for time in profiles.time.values:
+            xr.testing.assert_allclose(matched.sel(time=time), profiles.sel(time=time))
+
+
+def test_cache_without_matched_profiles_is_rebuilt(tmp_path: Path) -> None:
+    """Rebuild a per-run cache written before matched profiles existed."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049",))
+
+    def analyse() -> None:
+        process_analysis(
+            root,
+            output,
+            output,
+            study="simulations",
+            run_ids=("sim049",),
+            options=AnalysisOptions(time_points=3, bins=4),
+            plots=PlotOptions(formats=("png",), dpi=45),
+            workers=1,
+        )
+
+    analyse()
+    source = plot_sources(
+        root, output, study="simulations", geometry="lobulus", run_ids=("sim049",)
+    )[0]
+    directory = source.directory(output, "analysis-data")
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    # Reproduce the tree that version wrote: no file and no manifest entry.
+    (directory / manifest["generation"] / "matched-profiles.nc").unlink()
+    manifest["outputs"] = [
+        item
+        for item in manifest["outputs"]
+        if not item["path"].endswith("matched-profiles.nc")
+    ]
+    manifest["configuration"]["version"] = PREVIOUS_ANALYSIS_VERSION
+    manifest_path.write_text(json.dumps(manifest))
+    analyse()
+    with load_analysis(source, output, "matched-profiles") as matched:
+        assert len(matched.time) == 3
+
+
+MATCHED_TIMES = (0.0, FINAL_TIME / 2, FINAL_TIME)
+
+
+def test_timecourse_frames_hold_every_time() -> None:
+    """Keep one row per run, matched time and position bin."""
+    profiles, sources = _profiles(
+        patterns=[6, 6], doses=[0, 1], bins=4, times=MATCHED_TIMES
+    )
+    necrosis, paired = cyp2e1_timecourse_frames(profiles, sources)
+    assert len(necrosis) == len(paired) == 2 * 3 * 4
+    assert sorted(necrosis.time.unique()) == list(MATCHED_TIMES)
+    assert list(necrosis.columns) == list(cyp2e1_frames(profiles, sources)[0].columns)
+    assert list(paired.columns) == list(cyp2e1_frames(profiles, sources)[1].columns)
+
+
+def test_timecourse_final_rows_match_the_final_frames() -> None:
+    """Agree with the 24 h tables at 24 h, row for row."""
+    profiles, sources = _profiles(
+        patterns=[6, 6], doses=[0, 1], bins=4, times=MATCHED_TIMES
+    )
+    final = cyp2e1_frames(profiles, sources)
+    course = cyp2e1_timecourse_frames(profiles, sources)
+    for whole, last in zip(course, final, strict=True):
+        pd.testing.assert_frame_equal(
+            whole[whole.time == FINAL_TIME].reset_index(drop=True),
+            last.reset_index(drop=True),
+        )
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """Hold the panels of one saved time course figure."""
+
+    name: str
+    titles: list[str]
+    lines: list[np.ndarray]
+    meshes: list[np.ndarray]
+    colorbars: int
+    hatches: list[str | None]
+
+
+def _timecourse_figures(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, *, empty_bin: int | None = None
+) -> tuple[list[Path], dict[str, Drawn]]:
+    """Render the time course figures and snapshot each before it is cleared."""
+    profiles, sources = _profiles(
+        patterns=[6, 6], doses=[0, 1], bins=4, times=MATCHED_TIMES, empty_bin=empty_bin
+    )
+    necrosis, paired = cyp2e1_timecourse_frames(profiles, sources)
+    drawn: dict[str, Drawn] = {}
+    original = analysis_cyp2e1.save_figure
+
+    def record(art: Figure, destination: Path, options: RenderOptions) -> None:
+        art.canvas.draw()
+        panels = [axis for axis in art.axes if axis.get_label() != "<colorbar>"]
+        drawn[destination.stem] = Drawn(
+            destination.stem,
+            [axis.get_title() for axis in panels],
+            [np.asarray(line.get_ydata()) for axis in panels for line in axis.lines],
+            [
+                np.ma.asarray(mesh.get_array())
+                for axis in panels
+                for mesh in axis.collections
+            ],
+            len(art.axes) - len(panels),
+            [axis.patch.get_hatch() for axis in panels],
+        )
+        original(art, destination, options)
+
+    monkeypatch.setattr(analysis_cyp2e1, "save_figure", record)
+    written = render_cyp2e1_timecourses(
+        necrosis, paired, directory, RenderOptions(formats=("svg", "png"), dpi=45)
+    )
+    return written, drawn
+
+
+TIMECOURSE_FIGURES = (
+    "cyp2e1-necrosis-position-timecourse",
+    "cyp2e1-necrosis-timecourse",
+)
+
+
+def test_timecourse_figures_are_written_in_every_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write both time course figures in every requested format."""
+    written, _ = _timecourse_figures(tmp_path, monkeypatch)
+    expected = [
+        tmp_path / f"{name}.{suffix}"
+        for name in TIMECOURSE_FIGURES
+        for suffix in ("svg", "png")
+    ]
+    assert sorted(written) == sorted(expected)
+    assert all(path.is_file() for path in expected)
+
+
+def test_timecourse_figures_have_one_panel_per_flux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Draw one panel per substrate flux and one colorbar per figure."""
+    _, drawn = _timecourse_figures(tmp_path, monkeypatch)
+    assert set(drawn) == set(TIMECOURSE_FIGURES)
+    for item in drawn.values():
+        assert item.titles == ["D1", "D2"]
+        assert item.colorbars == 1
+    # Two fluxes with four position bins each: one line per bin.
+    assert len(drawn["cyp2e1-necrosis-timecourse"].lines) == 2 * 4
+    assert len(drawn["cyp2e1-necrosis-position-timecourse"].meshes) == 2
+
+
+def test_timecourse_necrosis_is_drawn_as_a_percentage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scale necrosis to percent in both figures, as the 24 h figures do."""
+    _, drawn = _timecourse_figures(tmp_path, monkeypatch)
+    scale = display_factor("rr_necrosis")
+    lines = drawn["cyp2e1-necrosis-timecourse"].lines
+    assert max(float(np.nanmax(line)) for line in lines) == pytest.approx(0.9 * scale)
+    meshes = drawn["cyp2e1-necrosis-position-timecourse"].meshes
+    assert max(float(np.nanmax(mesh)) for mesh in meshes) == pytest.approx(0.9 * scale)
+
+
+def test_timecourse_figures_survive_empty_bins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leave an empty bin blank rather than failing the whole export."""
+    written, drawn = _timecourse_figures(tmp_path, monkeypatch, empty_bin=1)
+    assert len(written) == 4
+    assert len(drawn["cyp2e1-necrosis-timecourse"].lines) == 2 * 3
+
+
+def test_empty_timecourse_frames_draw_nothing(tmp_path: Path) -> None:
+    """Return no paths for a selection without CYP2E1 runs."""
+    assert (
+        render_cyp2e1_timecourses(
+            pd.DataFrame(),
+            pd.DataFrame(),
+            tmp_path,
+            RenderOptions(formats=("png",), dpi=45),
+        )
+        == []
+    )
+
+
+def test_analysis_publishes_the_timecourse_exports(tmp_path: Path) -> None:
+    """Publish the matched-time tables and figures, agreeing with the final ones."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049", "sim050"))
+    process_analysis(
+        root,
+        output,
+        output,
+        study="simulations",
+        run_ids=("sim049", "sim050"),
+        # Five matched times against the three default spatial snapshots.
+        options=AnalysisOptions(time_points=5, bins=4),
+        plots=PlotOptions(formats=("svg", "png"), dpi=45),
+        workers=1,
+    )
+    directory = output / "analysis/simulations_lobulus"
+    generation = (
+        directory / json.loads((directory / "manifest.json").read_text())["generation"]
+    )
+    for name, final_name in (
+        ("cyp2e1-necrosis-position-timecourse", "cyp2e1-necrosis-position"),
+        ("cyp2e1-necrosis-protein-timecourse", "cyp2e1-necrosis-protein"),
+    ):
+        course = pd.read_csv(generation / f"{name}.tsv", sep="\t")
+        final = pd.read_csv(generation / f"{final_name}.tsv", sep="\t")
+        assert len(course) == 2 * 5 * 4
+        assert course.time.nunique() == 5
+        assert list(course.columns) == list(final.columns)
+        pd.testing.assert_frame_equal(
+            course[course.time == course.time.max()].reset_index(drop=True), final
+        )
+    for name in TIMECOURSE_FIGURES:
+        assert (generation / f"{name}.svg").is_file()
+        assert (generation / f"{name}.png").is_file()
+    catalogue = pd.read_csv(output / "logs/analysis-simulations.tsv", sep="\t")
+    assert catalogue.cyp2e1_position_timecourse.iloc[0].endswith(
+        "cyp2e1-necrosis-position-timecourse.tsv"
+    )
+    assert catalogue.cyp2e1_protein_timecourse.iloc[0].endswith(
+        "cyp2e1-necrosis-protein-timecourse.tsv"
+    )
+
+
+def test_timecourse_heatmap_tells_empty_bins_from_zero_necrosis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hatch the heatmap background, since 0 % necrosis is drawn white too."""
+    _, drawn = _timecourse_figures(tmp_path, monkeypatch, empty_bin=1)
+    heatmap = drawn["cyp2e1-necrosis-position-timecourse"]
+    assert heatmap.hatches == ["///", "///"]
+    assert all(np.ma.is_masked(mesh) for mesh in heatmap.meshes)
+
+
+def test_timecourse_follows_the_matched_grid_past_a_custom_spatial_end(
+    tmp_path: Path,
+) -> None:
+    """Keep the matched grid when the 24 h tables end at an earlier spatial time."""
+    root, output = _cyp2e1_study(tmp_path, ("sim049",))
+    process_analysis(
+        root,
+        output,
+        output,
+        study="simulations",
+        run_ids=("sim049",),
+        options=AnalysisOptions(time_points=5, bins=4, spatial_times=(0.0, 2.0)),
+        plots=PlotOptions(formats=("png",), dpi=45),
+        workers=1,
+    )
+    directory = output / "analysis/simulations_lobulus"
+    generation = (
+        directory / json.loads((directory / "manifest.json").read_text())["generation"]
+    )
+    course = pd.read_csv(
+        generation / "cyp2e1-necrosis-position-timecourse.tsv", sep="\t"
+    )
+    final = pd.read_csv(generation / "cyp2e1-necrosis-position.tsv", sep="\t")
+    assert sorted(course.time.unique()) == [0, 1, 2, 3, 4]
+    assert set(final.time) == {2}
+    pd.testing.assert_frame_equal(
+        course[course.time == 2].reset_index(drop=True), final
+    )
