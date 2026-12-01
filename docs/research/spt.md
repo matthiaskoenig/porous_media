@@ -78,12 +78,16 @@ results/
 │   ├── exports/         stable figure-04.svg ... figure-s1-convergence.svg, tissue panels
 │   └── <figure>/        versioned generation of each manuscript figure
 ├── analysis/<study>/    quantitative tables, NetCDF, figures and provenance
-│   ├── cyp2e1-necrosis-position.tsv  CYP2E1 necrosis over position at 24 h
-│   ├── cyp2e1-necrosis-position.png  its figure, one line per substrate flux
-│   ├── cyp2e1-necrosis-protein.tsv   the same necrosis against CYP2E1 protein
-│   ├── cyp2e1-necrosis-protein.png   its figure, one line per substrate flux
-│   ├── cyp2e1-necrosis-cells.tsv     every mesh cell, unreduced, at 24 h
-│   └── cyp2e1-necrosis-cells.png     its two panels, necrosis by protein and position
+│   ├── cyp2e1-necrosis-position.tsv             CYP2E1 necrosis over position at 24 h
+│   ├── cyp2e1-necrosis-position.png             its figure, one line per substrate flux
+│   ├── cyp2e1-necrosis-protein.tsv              the same necrosis against CYP2E1 protein
+│   ├── cyp2e1-necrosis-protein.png              its figure, one line per substrate flux
+│   ├── cyp2e1-necrosis-cells.tsv                every mesh cell, unreduced, at 24 h
+│   ├── cyp2e1-necrosis-cells.png                its two panels, necrosis by protein and position
+│   ├── cyp2e1-necrosis-position-timecourse.tsv  necrosis over position at every matched time
+│   ├── cyp2e1-necrosis-position-timecourse.png  one position by time heatmap per flux
+│   ├── cyp2e1-necrosis-protein-timecourse.tsv   protein and necrosis at every matched time
+│   └── cyp2e1-necrosis-timecourse.png           necrosis over time, one line per position bin
 ├── figures/
 │   ├── runs/<study>/<run_id>/   geometry time course of one history
 │   └── overviews/<study>/       final-state overview of a study
@@ -734,6 +738,28 @@ lobule it holds 80,640 rows. Its figure shows two panels, necrosis against CYP2E
 protein and necrosis against lobular position, sharing one necrosis axis and one
 substrate-flux legend.
 
+Two further tables follow the same binned state over time. They hold the rows of
+the two 24 h tables, with the same columns, at every matched time of
+`matched-timecourses.tsv`: 51 times from 0 to 86,400 s in steps of 1,728 s.
+
+| File | Rows |
+| --- | --- |
+| `cyp2e1-necrosis-position-timecourse.tsv` | one per run, matched time and position bin |
+| `cyp2e1-necrosis-protein-timecourse.tsv` | one per run, matched time and position bin |
+
+With eight fluxes and twenty bins each holds 8,160 rows. One builder writes these and
+the 24 h tables, so the rows at the time of `cyp2e1-necrosis-position.tsv` and
+`cyp2e1-necrosis-protein.tsv` are identical. With the default spatial times that time
+is 86,400 s, the end of both; `--spatial-times` moves only the 24 h tables, and the
+time courses keep the matched grid. `cyp2e1-necrosis-position-timecourse.png` shows one heatmap
+per substrate flux, with time on the horizontal axis, lobular position on the
+vertical axis and necrosis as gray level. Zero necrosis is white, so an empty bin is
+left hatched rather than drawn as alive tissue. `cyp2e1-necrosis-timecourse.png` shows
+necrosis over time, one panel per flux and one line per position bin, colored by
+that bin's CYP2E1 protein level averaged over the run. Protein per cell is constant,
+but deformation moves cells between bins, so a bin's level drifts slightly. No
+unreduced cell table is written over time; at 51 frames it would reach about 230 MB.
+
 The cohort is selected by pattern name, not by run identifier, and the files appear
 only when the selection holds CYP2E1 runs. A selection without them, such as
 `--runs sim001`, writes no `cyp2e1-*` artifact at all.
@@ -748,6 +774,7 @@ Each run publishes a compact numerical generation under
 | `native.nc` | Native-time mean and population SD for selected scalars |
 | `aligned.nc` | Matched-time statistics, reduced after cell interpolation |
 | `profiles.nc` | Spatial statistics, counts, bin boundaries, and volumes |
+| `matched-profiles.nc` | The same spatial statistics at every matched time |
 | `cells.nc` | Selected cell fields at requested spatial times |
 | `initial.nc` | Binned diagnostics from the first native frame |
 
